@@ -17,6 +17,7 @@
       - { name: ingress-nginx,        url: "https://kubernetes.github.io/ingress-nginx" }
       - { name: jetstack,             url: "https://charts.jetstack.io" }
       - { name: prometheus-community, url: "https://prometheus-community.github.io/helm-charts" }
+      - { name: grafana,              url: "https://grafana.github.io/helm-charts" }
       - { name: argo,                 url: "https://argoproj.github.io/argo-helm" }
       - { name: cilium,               url: "https://helm.cilium.io/" }
 
@@ -30,10 +31,10 @@
       loop:
         - kubectl
         - helm
-      when: ansible_system == "Darwin"
+      when: ansible_facts["system"] == "Darwin"
 
     - name: "[Linux] Installer kubectl et helm"
-      when: ansible_system == "Linux" and ansible_os_family == "Debian"
+      when: ansible_facts["system"] == "Linux" and ansible_facts["os_family"] == "Debian"
       block:
         - name: Ajouter la clé GPG Kubernetes
           ansible.builtin.shell: |
@@ -62,6 +63,12 @@
             creates: /usr/local/bin/helm
           become: true
 
+        - name: Installer python3-kubernetes (requis par kubernetes.core)
+          ansible.builtin.apt:
+            name: python3-kubernetes
+            state: present
+          become: true
+
     # ── Vérification des outils ────────────────────────────────────────────────
 
     - name: Vérifier kubectl + helm
@@ -82,10 +89,10 @@
         mode: "0755"
 
     - name: Ajouter les dépôts Helm dans le cache isolé
-      ansible.builtin.command: >
+      ansible.builtin.shell: >-
         helm repo add {{ item.name }} {{ item.url }}
-        --repository-config {{ helm_cache_dir }}/repositories.yaml
-        --repository-cache  {{ helm_cache_dir }}/cache
+        --repository-config "{{ helm_cache_dir }}/repositories.yaml"
+        --repository-cache  "{{ helm_cache_dir }}/cache"
       loop: "{{ helm_repos }}"
       register: helm_repo_add
       changed_when: "'has been added' in helm_repo_add.stdout"
@@ -94,10 +101,10 @@
         'already exists' not in helm_repo_add.stderr
 
     - name: Mettre à jour le cache Helm isolé
-      ansible.builtin.command: >
+      ansible.builtin.shell: >-
         helm repo update
-        --repository-config {{ helm_cache_dir }}/repositories.yaml
-        --repository-cache  {{ helm_cache_dir }}/cache
+        --repository-config "{{ helm_cache_dir }}/repositories.yaml"
+        --repository-cache  "{{ helm_cache_dir }}/cache"
       changed_when: true
 
     - name: Prêt

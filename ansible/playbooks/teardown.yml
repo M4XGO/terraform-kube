@@ -1,10 +1,11 @@
 ---
 # ─── Teardown : désinstallation k3s et purge des states locaux ────────────────
-# 1. Désinstalle k3s sur le nœud (ignore si inaccessible)
-# 2. Supprime le contexte kubectl local
-# 3. Purge les fichiers de state et d'outputs
+# 1. Désinstalle k3s agent sur les workers (ignore si inaccessible)
+# 2. Désinstalle k3s server sur le master (ignore si inaccessible)
+# 3. Supprime le contexte kubectl local
+# 4. Purge les fichiers de state et d'outputs
 #
-# Note : la VM Proxmox n'est PAS supprimée — elle est gérée par Proxmox.
+# Note : les VMs VMware ne sont PAS supprimées — elles restent en place.
 #
 # Usage : ansible-playbook -i ansible/inventory/hosts.yml ansible/playbooks/teardown.yml
 # ──────────────────────────────────────────────────────────────────────────────
@@ -27,18 +28,45 @@
         _vms: "{{ lookup('file', vm_outputs_file) | from_json }}"
       when: _vm_outputs_stat.stat.exists
 
-    - name: Ajouter le nœud à l'inventaire dynamique
+    - name: Ajouter le master à l'inventaire dynamique
       ansible.builtin.add_host:
         name: k3s-master
         ansible_host: "{{ _vms.master_ip.value }}"
-        ansible_user: "{{ _vms.ssh_user.value | default('debian') }}"
+        ansible_user: "{{ _vms.ssh_user.value | default('root') }}"
         ansible_ssh_private_key_file: "{{ _vms.ssh_private_key.value | default('~/.ssh/id_ed25519') }}"
         ansible_ssh_extra_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
         groups: k3s_master
       when: _vm_outputs_stat.stat.exists
 
-# ─── Désinstallation k3s ─────────────────────────────────────────────────────
-- name: Désinstaller k3s sur le nœud
+    - name: Ajouter les workers à l'inventaire dynamique
+      ansible.builtin.add_host:
+        name: "k3s-worker-{{ idx + 1 }}"
+        ansible_host: "{{ item }}"
+        ansible_user: "{{ _vms.ssh_user.value | default('root') }}"
+        ansible_ssh_private_key_file: "{{ _vms.ssh_private_key.value | default('~/.ssh/id_ed25519') }}"
+        ansible_ssh_extra_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        groups: k3s_workers
+      loop: "{{ _vms.worker_ips.value | default([]) }}"
+      loop_control:
+        index_var: idx
+      when: _vm_outputs_stat.stat.exists
+
+# ─── Désinstallation k3s agent sur les workers ───────────────────────────────
+- name: Désinstaller k3s agent sur les workers
+  hosts: k3s_workers
+  gather_facts: false
+  become: true
+  ignore_unreachable: true
+
+  tasks:
+    - name: Exécuter k3s-agent-uninstall.sh
+      ansible.builtin.shell: /usr/local/bin/k3s-agent-uninstall.sh
+      args:
+        removes: /usr/local/bin/k3s-agent-uninstall.sh
+      ignore_errors: true
+
+# ─── Désinstallation k3s server sur le master ────────────────────────────────
+- name: Désinstaller k3s server sur le master
   hosts: k3s_master
   gather_facts: false
   become: true
@@ -79,9 +107,9 @@
     - name: Teardown terminé
       ansible.builtin.debug:
         msg:
-          - "✓ k3s désinstallé sur le nœud"
+          - "✓ k3s désinstallé sur le master et les workers"
           - "✓ Contexte kubectl supprimé"
           - "✓ States et outputs purgés"
           - ""
-          - "Note : la VM Proxmox est toujours en place."
+          - "Note : les VMs VMware sont toujours en place."
           - "Prochain déploiement : make deploy"

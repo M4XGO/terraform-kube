@@ -37,20 +37,40 @@
       changed_when: false
       failed_when: kubectl_check.rc != 0
 
-    - name: Vérifier la connectivité au cluster
-      kubernetes.core.k8s_info:
-        kind: Node
-        kubeconfig: "{{ kubeconfig_path }}"
-        context: "{{ cluster_name }}"
-      register: nodes_info
-      retries: 5
-      delay: 10
-      until: nodes_info.resources | length > 0
+    - name: Vérifier que le kubeconfig est disponible
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_path }}"
+      register: kubeconfig_stat
+      failed_when: not kubeconfig_stat.stat.exists
 
-    - name: Afficher les nœuds disponibles
-      ansible.builtin.debug:
-        msg: "Nœud {{ item.metadata.name }} — statut: {{ item.status.conditions | selectattr('type', 'equalto', 'Ready') | map(attribute='status') | first }}"
-      loop: "{{ nodes_info.resources }}"
+    - name: Vérifier la connectivité au cluster
+      block:
+        - name: Récupérer la liste des nœuds
+          kubernetes.core.k8s_info:
+            kind: Node
+            kubeconfig: "{{ kubeconfig_path }}"
+            context: "{{ cluster_name }}"
+          register: nodes_info
+          retries: 5
+          delay: 10
+          failed_when: false
+          until: nodes_info.resources is defined and nodes_info.resources | length > 0
+
+        - name: Afficher les nœuds disponibles
+          ansible.builtin.debug:
+            msg: "Nœud {{ item.metadata.name }} — statut: {{ item.status.conditions | selectattr('type', 'equalto', 'Ready') | map(attribute='status') | first }}"
+          loop: "{{ nodes_info.resources }}"
+          when: nodes_info.resources is defined
+
+      rescue:
+        - name: Erreur — cluster inaccessible
+          ansible.builtin.fail:
+            msg:
+              - "Impossible de joindre le cluster '{{ cluster_name }}'."
+              - "Kubeconfig : {{ kubeconfig_path }}"
+              - "Vérifiez que k3s tourne sur 192.168.10.110 :"
+              - "  ssh root@192.168.10.110 'k3s kubectl get nodes'"
+              - "Relancez k3s-install si nécessaire : make ansible-k3s"
 
     # ── cert-manager : attente des CRDs ────────────────────────────────────────
 
@@ -160,14 +180,14 @@
       community.general.homebrew_tap:
         name: argoproj/tap
         state: present
-      when: ansible_system == "Darwin"
+      when: ansible_facts["system"] == "Darwin"
       ignore_errors: true
 
     - name: "[macOS] Installer kubectl-argo-rollouts via Homebrew"
       community.general.homebrew:
         name: argoproj/tap/kubectl-argo-rollouts
         state: present
-      when: ansible_system == "Darwin"
+      when: ansible_facts["system"] == "Darwin"
       ignore_errors: true
       register: rollouts_plugin_mac
 
@@ -181,7 +201,7 @@
           "https://github.com/argoproj/argo-rollouts/releases/download/${VERSION}/kubectl-argo-rollouts-linux-${ARCH}"
         chmod +x /usr/local/bin/kubectl-argo-rollouts
       become: true
-      when: ansible_system == "Linux"
+      when: ansible_facts["system"] == "Linux"
       args:
         creates: /usr/local/bin/kubectl-argo-rollouts
 

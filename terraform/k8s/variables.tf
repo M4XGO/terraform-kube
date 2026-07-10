@@ -14,8 +14,24 @@ variable "enable_platform" {
   default     = true
 }
 
+variable "enable_cilium" {
+  description = <<-EOT
+    Utilise Cilium comme CNI (à la place de flannel), requis pour les
+    CiliumNetworkPolicy. Nécessite que k3s ait démarré avec
+    --flannel-backend=none --disable-network-policy (voir k3s-install.yml).
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "enable_monitoring" {
   description = "Déploie la stack de monitoring : Prometheus + Grafana + Alertmanager"
+  type        = bool
+  default     = true
+}
+
+variable "enable_logging" {
+  description = "Déploie la stack de logging : Loki + Promtail"
   type        = bool
   default     = true
 }
@@ -33,6 +49,12 @@ variable "grafana_admin_password" {
   type        = string
   default     = "admin"
   sensitive   = true
+}
+
+variable "enable_sealed_secrets" {
+  description = "Déploie le controller sealed-secrets (secrets pull-based via Git/ArgoCD)"
+  type        = bool
+  default     = true
 }
 
 # ─── Application demo ─────────────────────────────────────────────────────────

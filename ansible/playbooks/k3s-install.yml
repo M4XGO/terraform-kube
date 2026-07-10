@@ -1,21 +1,23 @@
 ---
-# ─── k3s-install : installation du cluster k3s sur la VM Proxmox ──────────────
-# Lit l'IP depuis vm-outputs.json (généré par create-vms.yml),
-# installe k3s en mode server single-node,
+# ─── k3s-install : installation du cluster k3s (1 master + N workers) ─────────
+# Lit les IPs depuis vm-outputs.json (généré par create-vms.yml),
+# installe k3s en mode server sur le master et agent sur les workers,
 # puis exporte le kubeconfig dans ~/.kube/config avec le bon contexte.
 #
-# Topologie :
-#   - 1 nœud unique (control-plane + workloads)
+# Topologie VMware Workstation Pro (Debian) :
+#   - 192.168.10.110 → k3s-master  (control-plane)
+#   - 192.168.10.111 → k3s-worker-1
+#   - 192.168.10.112 → k3s-worker-2
 #
 # Prérequis : vm-outputs.json à la racine du repo (make ansible-create-vms)
 # Usage     : ansible-playbook -i ansible/inventory/hosts.yml ansible/playbooks/k3s-install.yml
 # ──────────────────────────────────────────────────────────────────────────────
 
 # ═══════════════════════════════════════════════════════════════════════════════
-#  1. Charger l'IP depuis vm-outputs.json et construire l'inventaire
+#  1. Charger les IPs depuis vm-outputs.json et construire l'inventaire
 # ═══════════════════════════════════════════════════════════════════════════════
 
-- name: Charger l'IP de la VM et construire l'inventaire dynamique
+- name: Charger les IPs et construire l'inventaire dynamique
   hosts: localhost
   gather_facts: false
 
@@ -30,11 +32,12 @@
     - name: Extraire les paramètres de connexion
       ansible.builtin.set_fact:
         master_ip:    "{{ vms.master_ip.value }}"
-        ssh_user:     "{{ vms.ssh_user.value | default('debian') }}"
+        worker_ips:   "{{ vms.worker_ips.value | default([]) }}"
+        ssh_user:     "{{ vms.ssh_user.value | default('root') }}"
         ssh_key:      "{{ vms.ssh_private_key.value | default('~/.ssh/id_ed25519') }}"
         cluster_name: "{{ vms.cluster_prefix.value | default('terraform-kube') }}"
 
-    - name: Ajouter le nœud à l'inventaire dynamique
+    - name: Ajouter le master à l'inventaire dynamique
       ansible.builtin.add_host:
         name: k3s-master
         ansible_host: "{{ master_ip }}"
@@ -43,19 +46,32 @@
         ansible_ssh_extra_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
         groups: k3s_master
 
-    - name: Afficher le nœud cible
+    - name: Ajouter les workers à l'inventaire dynamique
+      ansible.builtin.add_host:
+        name: "k3s-worker-{{ idx + 1 }}"
+        ansible_host: "{{ item }}"
+        ansible_user: "{{ ssh_user }}"
+        ansible_ssh_private_key_file: "{{ ssh_key }}"
+        ansible_ssh_extra_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        groups: k3s_workers
+      loop: "{{ worker_ips }}"
+      loop_control:
+        index_var: idx
+
+    - name: Afficher les nœuds cibles
       ansible.builtin.debug:
         msg:
-          - "Nœud    : {{ master_ip }}"
+          - "Master  : {{ master_ip }}"
+          - "Workers : {{ worker_ips | join(', ') }}"
           - "User SSH: {{ ssh_user }}"
           - "Cluster : {{ cluster_name }}"
 
 # ═══════════════════════════════════════════════════════════════════════════════
-#  2. Attendre que la VM soit accessible via SSH
+#  2. Attendre que tous les nœuds soient accessibles via SSH
 # ═══════════════════════════════════════════════════════════════════════════════
 
-- name: Attendre la disponibilité SSH du nœud
-  hosts: k3s_master
+- name: Attendre la disponibilité SSH de tous les nœuds
+  hosts: k3s_master:k3s_workers
   gather_facts: false
 
   tasks:
@@ -73,21 +89,15 @@
         msg: "OS : {{ ansible_distribution }} {{ ansible_distribution_version }}"
 
 # ═══════════════════════════════════════════════════════════════════════════════
-#  3. Prérequis système
+#  3. Prérequis système sur tous les nœuds
 # ═══════════════════════════════════════════════════════════════════════════════
 
 - name: Prérequis système
-  hosts: k3s_master
+  hosts: k3s_master:k3s_workers
   gather_facts: true
   become: true
 
   tasks:
-    # - name: Mettre à jour les paquets
-    #   ansible.builtin.apt:
-    #     update_cache: true
-    #     upgrade: safe
-    #   when: ansible_os_family == "Debian"
-
     - name: Installer les paquets nécessaires
       ansible.builtin.apt:
         name:
@@ -96,7 +106,7 @@
           - open-iscsi
           - nfs-common
         state: present
-      when: ansible_os_family == "Debian"
+      when: ansible_facts["os_family"] == "Debian"
 
     - name: Activer le transfert IP
       ansible.posix.sysctl:
@@ -106,11 +116,44 @@
         state: present
         reload: true
 
+    # ─── Réseau : neutraliser la default gateway morte d'ens36 ──────────────────
+    # La VM est dual-NIC : ens36 (192.168.10.x, LAN management) a une passerelle
+    # injoignable (192.168.10.1) qui capturait l'egress des pods → « no route to
+    # host » vers Internet (échec ACME/Let's Encrypt). L'accès Internet passe par
+    # ens33 (DHCP, gw 10.0.0.2). On garde l'IP LAN d'ens36 mais on lui interdit de
+    # fournir une route par défaut (NetworkManager : ipv4.never-default).
+    - name: "Réseau : connexion NetworkManager portée par ens36"
+      ansible.builtin.command: nmcli -t -g GENERAL.CONNECTION device show ens36
+      register: nm_ens36_conn
+      changed_when: false
+      failed_when: false
+
+    - name: "Réseau : état never-default actuel d'ens36"
+      ansible.builtin.command: nmcli -t -g ipv4.never-default connection show "{{ nm_ens36_conn.stdout }}"
+      register: nm_ens36_nd
+      changed_when: false
+      failed_when: false
+      when: nm_ens36_conn.stdout | length > 0
+
+    - name: "Réseau : ens36 ne fournit jamais de route par défaut"
+      ansible.builtin.command: nmcli connection modify "{{ nm_ens36_conn.stdout }}" ipv4.never-default yes
+      register: nm_ens36_fix
+      when:
+        - nm_ens36_conn.stdout | length > 0
+        - not (nm_ens36_nd.stdout | default('') is search('yes'))
+
+    - name: "Réseau : appliquer (reapply, sans couper SSH) + purger la default morte à chaud"
+      ansible.builtin.shell: |
+        nmcli device reapply ens36 || true
+        ip route del default dev ens36 2>/dev/null || true
+      changed_when: false
+      when: nm_ens36_fix is changed
+
 # ═══════════════════════════════════════════════════════════════════════════════
-#  4. Installation k3s — single-node server
+#  4. Installation k3s server sur le master
 # ═══════════════════════════════════════════════════════════════════════════════
 
-- name: Installer k3s (single-node)
+- name: Installer k3s server (master)
   hosts: k3s_master
   gather_facts: true
   become: true
@@ -118,13 +161,17 @@
   tasks:
     - name: Installer k3s server
       ansible.builtin.shell: |
+        set -o pipefail
         curl -sfL https://get.k3s.io | sh -s - server \
           --tls-san {{ ansible_host }} \
           --write-kubeconfig-mode 644 \
           --disable traefik \
+          --flannel-backend=none \
+          --disable-network-policy \
           --node-name {{ inventory_hostname }}
       args:
         creates: /usr/local/bin/k3s
+        executable: /bin/bash
       environment:
         INSTALL_K3S_EXEC: ""
 
@@ -136,28 +183,80 @@
       until: k3s_ready.rc == 0
       changed_when: false
 
-    - name: "k3s installé ✓"
+    - name: Récupérer le token k3s
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: k3s_token_raw
+
+    - name: Stocker le token pour les workers
+      ansible.builtin.set_fact:
+        k3s_node_token: "{{ k3s_token_raw.content | b64decode | trim }}"
+
+    - name: "k3s server installé ✓"
       ansible.builtin.debug:
         msg: "k3s actif sur {{ ansible_host }}:6443"
 
 # ═══════════════════════════════════════════════════════════════════════════════
-#  5. Vérification du cluster
+#  5. Installation k3s agent sur les workers
 # ═══════════════════════════════════════════════════════════════════════════════
 
-- name: Vérifier que le nœud est Ready
+- name: Installer k3s agent (workers)
+  hosts: k3s_workers
+  gather_facts: true
+  become: true
+
+  vars:
+    master_ip:  "{{ hostvars['k3s-master']['ansible_host'] }}"
+    k3s_token:  "{{ hostvars['k3s-master']['k3s_node_token'] }}"
+
+  tasks:
+    - name: Installer k3s agent
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl -sfL https://get.k3s.io | sh -s - agent \
+          --server https://{{ master_ip }}:6443 \
+          --token {{ k3s_token }} \
+          --node-name {{ inventory_hostname }} \
+          --node-ip {{ ansible_host }}
+      args:
+        creates: /usr/local/bin/k3s
+        executable: /bin/bash
+      environment:
+        INSTALL_K3S_EXEC: ""
+
+    - name: Vérifier que l'agent k3s est actif
+      ansible.builtin.shell: systemctl is-active k3s-agent
+      register: k3s_agent_status
+      changed_when: false
+      failed_when: k3s_agent_status.rc != 0
+
+    - name: "k3s agent installé ✓"
+      ansible.builtin.debug:
+        msg: "k3s agent actif sur {{ ansible_host }} → master {{ master_ip }}:6443"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  6. Vérification du cluster (tous les nœuds Ready)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: Vérifier que tous les nœuds sont Ready
   hosts: k3s_master
   gather_facts: false
   become: true
 
+  vars:
+    expected_nodes: "{{ 1 + (hostvars['localhost']['worker_ips'] | default([]) | length) }}"
+
   tasks:
-    - name: Attendre que le nœud soit Ready (max 5 min)
+    - name: "Attendre que tous les nœuds soient enregistrés (max 5 min)"
+      # On n'exige PAS « Ready » ici : le CNI (Cilium quand --flannel-backend=none)
+      # est déployé ensuite par Terraform (module platform). Tant qu'aucun CNI
+      # n'est actif, les nœuds restent NotReady — on attend donc uniquement leur
+      # enregistrement. Le passage Ready est validé après l'installation du CNI.
       ansible.builtin.command: k3s kubectl get nodes --no-headers
       register: nodes_status
       retries: 30
       delay: 10
-      until: >-
-        nodes_status.stdout_lines | length >= 1 and
-        nodes_status.stdout_lines | select('search', 'NotReady') | list | length == 0
+      until: nodes_status.stdout_lines | length >= expected_nodes | int
       changed_when: false
 
     - name: Afficher l'état du cluster
@@ -165,7 +264,7 @@
         msg: "{{ nodes_status.stdout_lines }}"
 
 # ═══════════════════════════════════════════════════════════════════════════════
-#  6. Exporter le kubeconfig vers la machine locale
+#  7. Exporter le kubeconfig vers la machine locale
 # ═══════════════════════════════════════════════════════════════════════════════
 
 - name: Exporter le kubeconfig vers la machine locale
@@ -174,8 +273,8 @@
   become: true
 
   vars:
-    master_ip:    "{{ hostvars['localhost']['vms']['master_ip']['value'] }}"
-    cluster_name: "{{ hostvars['localhost']['vms']['cluster_prefix']['value'] | default('terraform-kube') }}"
+    master_ip:        "{{ hostvars['localhost']['vms']['master_ip']['value'] }}"
+    cluster_name:     "{{ hostvars['localhost']['vms']['cluster_prefix']['value'] | default('terraform-kube') }}"
     local_kubeconfig: "{{ lookup('env', 'HOME') }}/.kube/config"
 
   tasks:
@@ -185,7 +284,7 @@
         dest: /tmp/k3s-raw.yaml
         flat: true
 
-    - name: Corriger l'IP du serveur (127.0.0.1 → IP de la VM)
+    - name: Corriger l'IP du serveur (127.0.0.1 → IP du master)
       ansible.builtin.replace:
         path: /tmp/k3s-raw.yaml
         regexp: 'https://127\.0\.0\.1:6443'
@@ -210,8 +309,15 @@
       become: false
 
     - name: Fusionner le kubeconfig dans ~/.kube/config
+      # Purge d'abord les anciennes entrées du même nom : après un rebuild, la
+      # CA du cluster change, et si l'ancienne entrée l'emporte à la fusion,
+      # kubectl échoue avec « x509: certificate signed by unknown authority ».
       ansible.builtin.shell: |
+        set -e
         if [ -f "{{ local_kubeconfig }}" ]; then
+          for kind in context cluster user; do
+            kubectl --kubeconfig "{{ local_kubeconfig }}" config delete-$kind "{{ cluster_name }}" 2>/dev/null || true
+          done
           KUBECONFIG="{{ local_kubeconfig }}:/tmp/k3s-raw.yaml" \
             kubectl config view --flatten > /tmp/merged-kubeconfig.yaml
           mv /tmp/merged-kubeconfig.yaml "{{ local_kubeconfig }}"
@@ -240,7 +346,7 @@
       ansible.builtin.debug:
         msg:
           - "════════════════════════════════════════════════════════"
-          - " Cluster k3s opérationnel (single-node) !"
+          - " Cluster k3s opérationnel (1 master + {{ hostvars['localhost']['worker_ips'] | length }} workers) !"
           - "════════════════════════════════════════════════════════"
           - ""
           - "{{ local_nodes.stdout_lines | join('\n') }}"
@@ -249,3 +355,10 @@
           - "kubeconfig       : {{ local_kubeconfig }}"
           - ""
           - "Prochaine étape  : terraform/k8s apply (géré par make deploy)"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  8. Webhook / callback : notifier l'API que le cluster est ready (US 1.2.3)
+#     No-op si callback_url est vide dans ansible/vars/vms.yml.
+# ═══════════════════════════════════════════════════════════════════════════════
+- name: Notifier l'API (callback cluster ready)
+  ansible.builtin.import_playbook: notify-ready.yml

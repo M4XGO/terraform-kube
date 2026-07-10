@@ -1,15 +1,15 @@
 ---
 # ─── ansible/playbooks/create-vms.yml ────────────────────────────────────────
-# Proxmox — nœud unique pré-existant.
+# VMware Workstation Pro — nœuds Debian pré-existants (1 master + N workers).
 # Ce playbook ne crée pas de VM : il génère uniquement vm-outputs.json
 # depuis la config statique dans ansible/vars/vms.yml.
 #
 # Produit :
-#   - vm-outputs.json → IP + infos SSH (utilisé par k3s-install.yml)
+#   - vm-outputs.json → IPs + infos SSH (utilisé par k3s-install.yml)
 #
-# Prérequis : renseigner proxmox_vm_ip dans ansible/vars/vms.yml
+# Prérequis : renseigner master_ip et worker_ips dans ansible/vars/vms.yml
 # ─────────────────────────────────────────────────────────────────────────────
-- name: Générer vm-outputs.json depuis la config Proxmox
+- name: Générer vm-outputs.json depuis la config VMware
   hosts: localhost
   connection: local
   gather_facts: false
@@ -18,12 +18,12 @@
 
   tasks:
 
-    - name: Vérifier que proxmox_vm_ip est renseigné
+    - name: Vérifier que master_ip est renseigné
       ansible.builtin.fail:
         msg: |
-          proxmox_vm_ip est vide dans ansible/vars/vms.yml.
-          Renseigner l'IP de la VM Proxmox avant de continuer.
-      when: proxmox_vm_ip | length == 0
+          master_ip est vide dans ansible/vars/vms.yml.
+          Renseigner l'IP de la VM maître avant de continuer.
+      when: master_ip | length == 0
 
     - name: Vérifier que ssh_user est renseigné
       ansible.builtin.fail:
@@ -34,8 +34,8 @@
       ansible.builtin.copy:
         content: |
           {
-            "master_ip":       { "value": "{{ proxmox_vm_ip }}" },
-            "worker_ips":      { "value": [] },
+            "master_ip":       { "value": "{{ master_ip }}" },
+            "worker_ips":      { "value": {{ worker_ips | default([]) | to_json }} },
             "ssh_user":        { "value": "{{ ssh_user }}" },
             "ssh_private_key": { "value": "{{ ssh_private_key }}" },
             "cluster_prefix":  { "value": "{{ cluster_prefix }}" }
@@ -46,7 +46,8 @@
     - name: Résumé
       ansible.builtin.debug:
         msg:
-          - "✓ VM Proxmox    : {{ proxmox_vm_ip }}"
-          - "✓ Utilisateur   : {{ ssh_user }}"
-          - "✓ Clé SSH       : {{ ssh_private_key }}"
+          - "✓ Master         : {{ master_ip }}"
+          - "✓ Workers        : {{ worker_ips | join(', ') }}"
+          - "✓ Utilisateur    : {{ ssh_user }}"
+          - "✓ Clé SSH        : {{ ssh_private_key }}"
           - "→ vm-outputs.json généré"

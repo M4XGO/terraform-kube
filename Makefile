@@ -1,6 +1,7 @@
 .PHONY: help init validate plan deploy destroy status port-forwards \
-        ansible-pre ansible-create-vms ansible-k3s ansible-post ansible-teardown \
+        ansible-pre ansible-create-vms ansible-k3s ansible-post ansible-teardown ansible-notify \
         tf-k8s-apply tf-k8s-outputs tf-k8s-plan tf-state-purge \
+        tf-tls-init tf-tls-plan tf-tls-apply \
         argocd-password clean \
         rollout-status rollout-upgrade rollout-promote rollout-abort \
         rollout-retry rollout-undo rollout-history app-url app-hosts
@@ -10,6 +11,10 @@ CLUSTER_NAME ?= terraform-kube
 # Workspace Terraform (k8s uniquement — VM gérée par Proxmox)
 TF_K8S = terraform -chdir=terraform/k8s
 TF_K8S_VARS ?= tfvars/local.tfvars
+
+# Layer TLS (ClusterIssuers Let's Encrypt — DNS-01 Cloudflare)
+TF_TLS = terraform -chdir=terraform/tls
+TF_TLS_VARS ?= tfvars/local.tfvars
 
 ANSIBLE = ansible-playbook -i ansible/inventory/hosts.yml
 
@@ -39,6 +44,11 @@ help:
 	@echo "                        5. tf-k8s-outputs     (outputs → terraform-outputs.json)"
 	@echo "                        6. ansible-post       (ClusterIssuer, demo-app, ArgoCD)"
 	@echo "    make destroy      Teardown (k3s désinstallé + state purgé, VM conservée)"
+	@echo ""
+	@echo "  TLS / Let's Encrypt (layer terraform/tls — DNS-01 Cloudflare) :"
+	@echo "    export TF_VAR_cloudflare_api_token=\"cf_xxx...\""
+	@echo "    make tf-tls-init     Init du layer TLS (une fois)"
+	@echo "    make tf-tls-apply    ClusterIssuers letsencrypt-staging/prod + wildcard"
 	@echo ""
 	@echo "  Utilitaires :"
 	@echo "    make status          État du cluster (nœuds + pods + Helm)"
@@ -87,7 +97,7 @@ deploy: _check-deps ansible-pre ansible-create-vms ansible-k3s tf-k8s-apply tf-k
 # ── Étape 1 : préparer outils + Helm cache
 ansible-pre: _check-deps
 	@echo ">>> [1/6] Ansible pre-deploy : outils + Helm cache..."
-	$(ANSIBLE) ansible/playbooks/pre-deploy.yml
+	$(ANSIBLE) --ask-become-pass ansible/playbooks/pre-deploy.yml
 
 # ── Étape 2 : générer vm-outputs.json depuis la config Proxmox
 ansible-create-vms: _check-deps
@@ -114,6 +124,11 @@ ansible-post:
 	@echo ">>> [6/6] Ansible post-deploy : ClusterIssuer, demo-app, ArgoCD..."
 	$(ANSIBLE) ansible/playbooks/post-deploy.yml
 
+# ── Callback : notifier l'API que le cluster est ready (US 1.2.3)
+ansible-notify:
+	@echo ">>> Callback API : notification « cluster ready »..."
+	$(ANSIBLE) ansible/playbooks/notify-ready.yml
+
 # ─── Destruction ──────────────────────────────────────────────────────────────
 destroy: _check-deps ansible-teardown
 	@echo ""
@@ -129,8 +144,26 @@ ansible-teardown:
 
 tf-state-purge:
 	@rm -f state/k8s.tfstate state/k8s.tfstate.backup \
+	       state/tls.tfstate state/tls.tfstate.backup \
 	       vm-outputs.json terraform-outputs.json
 	@echo "States purgés."
+
+# ─── Layer TLS : ClusterIssuers Let's Encrypt (DNS-01 Cloudflare) ─────────────
+# Prérequis : terraform/k8s appliqué (cert-manager installé) + token Cloudflare
+#   export TF_VAR_cloudflare_api_token="cf_xxx..."
+tf-tls-init: _check-deps
+	@echo ">>> Terraform TLS : init..."
+	$(TF_TLS) init -upgrade
+
+tf-tls-plan: _check-deps _check-cluster _check-cf-token
+	$(TF_TLS) plan $(if $(wildcard terraform/tls/$(TF_TLS_VARS)),-var-file=$(TF_TLS_VARS),)
+
+tf-tls-apply: _check-deps _check-cluster _check-cf-token
+	@echo ">>> Terraform TLS : ClusterIssuers Let's Encrypt + wildcard..."
+	$(TF_TLS) apply -auto-approve $(if $(wildcard terraform/tls/$(TF_TLS_VARS)),-var-file=$(TF_TLS_VARS),)
+	@echo ""
+	@echo "Vérifier : kubectl get clusterissuers"
+	@echo "           kubectl -n demo-app describe certificate | grep -A5 Status"
 
 # ─── Utilitaires cluster ──────────────────────────────────────────────────────
 status: _check-k8s-deps
@@ -229,6 +262,11 @@ _check-cluster:
 	@kubectl config get-contexts $(CLUSTER_NAME) >/dev/null 2>&1 \
 		|| { echo "ERREUR: contexte kubectl '$(CLUSTER_NAME)' introuvable."; \
 		     echo "       Lancez d'abord : make ansible-k3s"; exit 1; }
+
+_check-cf-token:
+	@test -n "$$TF_VAR_cloudflare_api_token" \
+		|| { echo "ERREUR: TF_VAR_cloudflare_api_token non défini."; \
+		     echo "       export TF_VAR_cloudflare_api_token=\"cf_xxx...\" (Zone.DNS=Edit, Zone.Zone=Read sur turbochias.se)"; exit 1; }
 
 _check-deps:
 	@command -v terraform        >/dev/null 2>&1 || { echo "ERREUR: terraform non trouvé.      brew install terraform"; exit 1; }

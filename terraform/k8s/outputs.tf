@@ -34,6 +34,15 @@ output "access_commands" {
     kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093
 
     %{endif~}
+    %{if var.enable_logging~}
+    ════════════════════════════════════════════════
+     LOGGING
+    ════════════════════════════════════════════════
+    # Logs centralisés via Loki — consultables dans Grafana :
+    #   Grafana → Explore → datasource "Loki"  (http://localhost:3000)
+    # Loki agrège les logs collectés par Promtail (DaemonSet sur chaque nœud).
+
+    %{endif~}
     %{if var.enable_gitops~}
     ════════════════════════════════════════════════
      ARGOCD
@@ -66,6 +75,15 @@ output "grafana_admin_password" {
   description = "Mot de passe admin Grafana"
   value       = var.grafana_admin_password
   sensitive   = true
+}
+
+# ─── Sealed Secrets ──────────────────────────────────────────────────────────
+# Cert public à committer côté cloud-compass pour le scellage CI offline :
+#   terraform output -raw sealed_secrets_public_cert > \
+#     ../../../cloud-compass/.cloud/sealed-secrets-cert.pem
+output "sealed_secrets_public_cert" {
+  description = "Certificat public sealed-secrets (à committer dans cloud-compass/.cloud/sealed-secrets-cert.pem)"
+  value       = try(module.sealed_secrets[0].public_cert_pem, null)
 }
 
 # ─── Outputs pour Ansible post-deploy ────────────────────────────────────────

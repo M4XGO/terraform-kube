@@ -4,7 +4,9 @@ cluster_name = "terraform-kube"
 
 # ─── Features ─────────────────────────────────────────────────────────────────
 enable_platform   = true  # Ingress NGINX + cert-manager
+enable_cilium     = true  # CNI Cilium (requis pour les CiliumNetworkPolicy — US 1.4.6)
 enable_monitoring = true  # kube-prometheus-stack (Prometheus + Grafana)
+enable_logging    = true  # Loki + Promtail (logs centralisés dans Grafana)
 enable_gitops     = true  # ArgoCD + Argo Rollouts
 
 # ─── Credentials ──────────────────────────────────────────────────────────────

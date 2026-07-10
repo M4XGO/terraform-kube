@@ -14,7 +14,8 @@ module "platform" {
   source = "./modules/platform"
   count  = var.enable_platform ? 1 : 0
 
-  cluster_name = var.cluster_name
+  cluster_name  = var.cluster_name
+  enable_cilium = var.enable_cilium
 
   depends_on = [module.cluster]
 }
@@ -30,10 +31,35 @@ module "monitoring" {
   depends_on = [module.cluster, module.platform]
 }
 
+# ─── Stack logging : Loki + Promtail ──────────────────────────────────────────
+# Loki agrège les logs collectés par Promtail (DaemonSet). Grafana (module
+# monitoring) découvre Loki via un datasource injecté dans le namespace monitoring.
+module "logging" {
+  source = "./modules/logging"
+  count  = var.enable_logging ? 1 : 0
+
+  cluster_name = var.cluster_name
+
+  depends_on = [module.cluster, module.platform, module.monitoring]
+}
+
 # ─── GitOps : ArgoCD + Argo Rollouts ─────────────────────────────────────────
 module "gitops" {
   source = "./modules/gitops"
   count  = var.enable_gitops ? 1 : 0
+
+  cluster_name = var.cluster_name
+
+  depends_on = [module.cluster, module.platform]
+}
+
+# ─── Sealed Secrets : secrets pull-based (bootstrap des clusters derrière NAT) ─
+# Permet de committer des SealedSecret chiffrés dans Git ; ArgoCD les applique et
+# le controller les déchiffre in-cluster. Clé pré-générée → cert public déterministe
+# (output public_cert_pem, à committer côté cloud-compass pour le scellage CI).
+module "sealed_secrets" {
+  source = "./modules/sealed-secrets"
+  count  = var.enable_sealed_secrets ? 1 : 0
 
   cluster_name = var.cluster_name
 

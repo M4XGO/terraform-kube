@@ -1,12 +1,24 @@
-# ansible/vars/vms.yml — Configuration VM Proxmox (nœud unique)
+# ansible/vars/vms.yml — Configuration VM VMware Workstation Pro (multi-nœuds)
 # Renseigner avant le premier déploiement.
 #
-# proxmox_vm_ip : IP de la VM déjà provisionnée dans Proxmox
-# ssh_user      : utilisateur SSH (ex: debian, ubuntu, root)
+# master_ip      : IP de la VM maître (control-plane k3s)
+# worker_ips     : liste des IPs des VMs workers
+# ssh_user       : utilisateur SSH (ex: debian, root)
 # ssh_private_key: chemin vers la clé privée SSH locale
 # cluster_prefix : nom du contexte kubectl créé par k3s-install
+# callback_url   : URL de l'API à notifier quand le cluster est ready (vide = désactivé)
+# callback_token : jeton Bearer optionnel pour authentifier le callback
 
-proxmox_vm_ip: "10.230.105.254"
+master_ip: "192.168.10.110"
+worker_ips:
+  - "192.168.10.111"
+  - "192.168.10.112"
 ssh_user: "root"
 ssh_private_key: "~/.ssh/id_ed25519"
 cluster_prefix: "terraform-kube"
+
+# ─── Webhook / callback « cluster ready » (US 1.2.3) ──────────────────────────
+# Laisser callback_url vide pour désactiver. Cible future : l'API de
+# provisionnement (US 1.2.1). Pour tester : scripts/mock-callback-server.py
+callback_url: "http://127.0.0.1:8000/cluster-ready"
+callback_token: ""

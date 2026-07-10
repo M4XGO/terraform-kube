@@ -55,9 +55,11 @@ resource "helm_release" "argocd" {
       }
 
       repoServer = {
+        # 1Gi : templater des charts Helm lourds (ex. bitnami/postgresql) fait
+        # OOMKiller le repo-server à 512Mi → tout ArgoCD tombe. Ne pas baisser.
         resources = {
-          requests = { memory = "128Mi", cpu = "100m" }
-          limits   = { memory = "512Mi", cpu = "500m" }
+          requests = { memory = "256Mi", cpu = "100m" }
+          limits   = { memory = "1Gi", cpu = "500m" }
         }
       }
 

@@ -1,0 +1,18 @@
+# ─── Layer TLS — exemple de configuration ─────────────────────────────────────
+# Copier en local.tfvars et adapter. NE PAS committer local.tfvars.
+#
+# Le token Cloudflare ne se met PAS ici : il se passe par l'environnement
+#   export TF_VAR_cloudflare_api_token="cf_xxx..."
+# (permissions du token : Zone.DNS = Edit, Zone.Zone = Read, sur turbochias.se)
+
+cluster_name        = "terraform-kube"
+cloudflare_dns_zone = "turbochias.se"
+acme_email          = "samuellefebvre06@gmail.com"
+
+base_domain             = "pa.turbochias.se"
+enable_wildcard_cert    = true
+wildcard_cert_namespace = "demo-app"
+
+# Rester sur staging tant que la chaîne DNS-01 n'est pas validée,
+# puis passer à "letsencrypt-prod".
+wildcard_issuer = "letsencrypt-staging"

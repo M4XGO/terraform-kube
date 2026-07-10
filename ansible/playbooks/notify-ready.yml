@@ -1,0 +1,81 @@
+---
+# ─── notify-ready : webhook / callback vers l'API une fois le cluster ready ────
+# POST un payload JSON vers `callback_url` (défini dans ansible/vars/vms.yml)
+# signalant que le cluster k3s est opérationnel.
+#
+# Comportement :
+#   - callback_url vide  → no-op (aucune notification, ne bloque jamais le deploy)
+#   - callback_url défini → POST best-effort (un échec API n'interrompt pas le flow)
+#
+# Déclenché automatiquement en fin de k3s-install.yml, ou manuellement :
+#   make ansible-notify
+#
+# Destinataire cible : l'API de provisionnement (cf. US 1.2.1 — workers BullMQ).
+# Pour tester sans API réelle : scripts/mock-callback-server.py
+# ──────────────────────────────────────────────────────────────────────────────
+- name: Notifier l'API que le cluster est ready
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars_files:
+    - ../vars/vms.yml
+  vars:
+    vm_outputs_file: "{{ playbook_dir }}/../../vm-outputs.json"
+    callback_enabled: "{{ (callback_url | default('') | length) > 0 }}"
+  tasks:
+    - name: Callback désactivé (aucune URL configurée)
+      ansible.builtin.debug:
+        msg: >-
+          callback_url vide dans ansible/vars/vms.yml → callback ignoré.
+          Renseigner callback_url pour notifier l'API quand le cluster est ready.
+      when: not (callback_enabled | bool)
+
+    - name: Préparer et envoyer le callback
+      when: callback_enabled | bool
+      block:
+        - name: Lire vm-outputs.json (infos cluster)
+          ansible.builtin.set_fact:
+            _vms: "{{ lookup('file', vm_outputs_file) | from_json }}"
+
+        - name: Récupérer l'état des nœuds via kubectl
+          ansible.builtin.command: "kubectl get nodes -o json --context={{ cluster_prefix }}"
+          register: _nodes_raw
+          changed_when: false
+          failed_when: false
+
+        - name: Extraire les noms des nœuds (si kubectl a répondu)
+          ansible.builtin.set_fact:
+            _node_names: "{{ (_nodes_raw.stdout | from_json)['items'] | map(attribute='metadata.name') | list }}"
+          when: _nodes_raw.rc == 0
+
+        - name: Construire le payload de callback
+          ansible.builtin.set_fact:
+            _callback_payload:
+              event: "cluster.ready"
+              status: "ready"
+              cluster: "{{ cluster_prefix }}"
+              timestamp: "{{ ansible_facts.date_time.iso8601 }}"
+              master_ip: "{{ _vms.master_ip.value }}"
+              worker_ips: "{{ _vms.worker_ips.value | default([]) }}"
+              nodes: "{{ _node_names | default([]) }}"
+              node_count: "{{ _node_names | default([]) | length }}"
+
+        - name: Envoyer le callback (POST {{ callback_url }})
+          ansible.builtin.uri:
+            url: "{{ callback_url }}"
+            method: POST
+            body_format: json
+            body: "{{ _callback_payload }}"
+            headers: "{{ {'Authorization': 'Bearer ' + callback_token} if (callback_token | default('') | length > 0) else {} }}"
+            status_code: [200, 201, 202, 204]
+            timeout: 15
+          register: _callback_result
+          failed_when: false
+
+        - name: Résultat du callback
+          ansible.builtin.debug:
+            msg:
+              - "Callback  → {{ callback_url }}"
+              - "Payload   → cluster={{ cluster_prefix }} status=ready node_count={{ _callback_payload.node_count }}"
+              - "Réponse   → HTTP {{ _callback_result.status | default('N/A') }}"
+              - "{{ '✓ Notification envoyée' if (_callback_result.status | default(0) | int) in [200, 201, 202, 204] else '⚠ API injoignable / erreur (non bloquant) — vérifier callback_url' }}"

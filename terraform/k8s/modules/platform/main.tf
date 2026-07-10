@@ -22,33 +22,31 @@ resource "helm_release" "cilium" {
 
   values = [
     yamlencode({
-      # Mode tunnel VXLAN : compatible Docker Desktop sur Apple Silicon
-      tunnel               = "vxlan"
-      kubeProxyReplacement = "partial"
+      # Overlay VXLAN (multi-nœuds k3s sur VMs Debian, L2 différents possibles).
+      routingMode    = "tunnel"
+      tunnelProtocol = "vxlan"
+
+      # On garde le kube-proxy de k3s : bascule CNI plus sûre pour un premier switch.
+      kubeProxyReplacement = false
 
       operator = {
         replicas = 1
       }
 
+      # CIDR pods aligné sur le cluster-cidr par défaut de k3s (10.42.0.0/16).
       ipam = {
         mode = "cluster-pool"
         operator = {
-          clusterPoolIPv4PodCIDRList = ["10.244.0.0/16"]
+          clusterPoolIPv4PodCIDRList = ["10.42.0.0/16"]
+          clusterPoolIPv4MaskSize    = 24
         }
       }
 
-      # Cgroup v2 — nécessaire pour Docker Desktop sur macOS
-      cgroup = {
-        autoMount = {
-          enabled = false
-        }
-        hostRoot = "/sys/fs/cgroup"
-      }
-
-      # Désactiver les features nécessitant un eBPF kernel complet
-      # (limitations Docker Desktop < 4.15)
-      hostServices = {
-        enabled = false
+      # Observabilité — utile pour visualiser l'effet des CiliumNetworkPolicy.
+      hubble = {
+        enabled = true
+        relay   = { enabled = true }
+        ui      = { enabled = true }
       }
 
       resources = {
