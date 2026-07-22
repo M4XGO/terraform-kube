@@ -45,6 +45,22 @@ variable "base_domain" {
   description = "Domaine de base du projet (le wildcard couvre *.<base_domain> + l'apex)"
   type        = string
   default     = "pa.turbochias.se"
+
+  # main.tf construit `*.${base_domain}`. Mettre un wildcard ICI produit donc un
+  # double wildcard (`*.*-pa.turbochias.se`), que Let's Encrypt refuse — et le
+  # refus arrive tard, à l'ordre ACME, pas au plan. Ce fichier tfvars n'étant pas
+  # versionné, l'erreur peut vivre longtemps sur un poste sans laisser de trace.
+  validation {
+    condition     = !can(regex("\\*", var.base_domain))
+    error_message = "base_domain ne doit PAS contenir de wildcard : main.tf préfixe déjà `*.`. Attendu `pa.turbochias.se`, pas `*-pa.turbochias.se`."
+  }
+
+  # Un apex nu (`turbochias.se`) émettrait un wildcard `*.turbochias.se` couvrant
+  # toute la zone, bien au-delà du projet.
+  validation {
+    condition     = length(split(".", var.base_domain)) >= 3
+    error_message = "base_domain doit être un sous-domaine du projet (ex. `pa.turbochias.se`), pas l'apex de la zone."
+  }
 }
 
 variable "enable_wildcard_cert" {
